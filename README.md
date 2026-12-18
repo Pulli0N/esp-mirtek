@@ -121,5 +121,8 @@ pio run -e esp32dev -t upload --upload-port 192.168.1.50   # по OTA (ArduinoOT
 
 - В профиле счётчика выбирается протокол: Миртек, Нартис RF433 (433 МГц), Нартис RF433-2 (443 МГц).
 - Список профилей и активный счётчик хранятся в NVS; в WebUI — выбор, добавление и удаление.
-- Драйверы Нартис основаны на MIT-проектах latonita (`esphome-nartis-rf-meter`, `esphome-nartis-rf-2-meter`), лицензии — в `LICENSES/`.
+- Огромная благодарность Антону Викторову ([latonita](https://github.com/latonita)) за открытые драйверы Нартис под MIT:
+  - [esphome-nartis-rf-meter](https://github.com/latonita/esphome-nartis-rf-meter) — Нартис RF433 (433 МГц, старый);
+  - [esphome-nartis-rf-2-meter](https://github.com/latonita/esphome-nartis-rf-2-meter) — Нартис RF433-2 (443 МГц).
+  Тексты лицензий — в [`LICENSES/`](LICENSES/).
 - Для Нартис требуется 12-значный серийный номер; при необходимости в профиле задаётся сдвиг частоты (Гц).
