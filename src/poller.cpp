@@ -100,11 +100,32 @@ struct NartisRuntime {
     return 0;
   }
 
+  bool v_set[3]{false, false, false};
+  bool i_set[3]{false, false, false};
+
   void onTotal(float v) { data.total_energy = v; data.have_energy = true; got_any = true; }
   void onT1(float v) { data.tariff1 = v; data.have_energy = true; got_any = true; }
   void onT2(float v) { data.tariff2 = v; data.have_energy = true; got_any = true; }
-  void onVoltage(int i, float v) { data.voltage[i] = v; data.have_instant = true; got_any = true; }
-  void onCurrent(int i, float v) { data.current[i] = v; data.have_instant = true; got_any = true; }
+  void onVoltage(int i, float v) {
+    data.voltage[i] = v;
+    v_set[i] = true;
+    data.have_instant = true;
+    got_any = true;
+  }
+  void onCurrent(int i, float v) {
+    data.current[i] = v;
+    i_set[i] = true;
+    data.have_instant = true;
+    got_any = true;
+  }
+  void onGenericVoltage(float v) {
+    if (!v_set[0])
+      onVoltage(0, v);
+  }
+  void onGenericCurrent(float v) {
+    if (!i_set[0])
+      onCurrent(0, v);
+  }
   void onActivePower(float v) { data.active_power = v; data.have_instant = true; got_any = true; }
   void onReactivePower(float v) { data.reactive_power = v; data.have_instant = true; got_any = true; }
   void onFrequency(float v) { data.frequency = v; data.have_instant = true; got_any = true; }
@@ -171,6 +192,8 @@ struct NartisRuntime {
       static const uint8_t OB_FREQ[6] = {1, 0, 14, 7, 0, 255};
       static const uint8_t OB_COS[6] = {1, 0, 13, 7, 0, 255};
       static const uint8_t OB_TEMP[6] = {0, 0, 96, 9, 0, 255};
+      static const uint8_t OB_U_GEN[6] = {1, 0, 12, 7, 0, 255};
+      static const uint8_t OB_I_GEN[6] = {1, 0, 11, 7, 0, 255};
 
       add1(OB_TOTAL, "Сумма", [this](float v) { onTotal(v * 0.001f); });
       add1(OB_T1, "Т1", [this](float v) { onT1(v * 0.001f); });
@@ -192,6 +215,8 @@ struct NartisRuntime {
       add1(OB_FREQ, "Частота", [this](float v) { onFrequency(v * 0.01f); });
       add1(OB_COS, "cos φ", [this](float v) { onCos(v * 0.001f); });
       add1(OB_TEMP, "Температура", [this](float v) { onTemperature(v * 0.1f); });
+      add1(OB_U_GEN, "U (1ф)", [this](float v) { onGenericVoltage(v * 0.1f); });
+      add1(OB_I_GEN, "I (1ф)", [this](float v) { onGenericCurrent(v * 0.001f); });
 
       text_time1.name_ = "Время счётчика";
       text_time1.callback = [this](const std::string &s) { onTime(s); };
@@ -225,6 +250,8 @@ struct NartisRuntime {
       add2(0x1C, "I L1", [this](float v) { onCurrent(0, v); });
       add2(0x1D, "I L2", [this](float v) { onCurrent(1, v); });
       add2(0x1E, "I L3", [this](float v) { onCurrent(2, v); });
+      add2(0x14, "U (1ф)", [this](float v) { onGenericVoltage(v); });
+      add2(0x1B, "I (1ф)", [this](float v) { onGenericCurrent(v); });
       add2(0x20, "P", [this](float v) { onActivePower(v); });
       add2(0x21, "P L1", [this](float v) { onPhaseP(0, v); });
       add2(0x22, "P L2", [this](float v) { onPhaseP(1, v); });
@@ -263,6 +290,10 @@ struct NartisRuntime {
     data.channel = channel();
     got_any = false;
     outcome_ok = false;
+    for (int i = 0; i < 3; i++) {
+      v_set[i] = false;
+      i_set[i] = false;
+    }
   }
 
   bool startCycle() {
