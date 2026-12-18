@@ -117,7 +117,13 @@ static void fillStatus(JsonObject o, const MeterData &d) {
 static String statusJson() {
   MeterData d = poller.state();
   JsonDocument doc;
-  fillStatus(doc.to<JsonObject>(), d);
+  JsonObject o = doc.to<JsonObject>();
+  fillStatus(o, d);
+  if (!settings.profiles.empty()) {
+    const MeterProfile &ap = settings.profiles[settings.active_profile];
+    o["profile"] = ap.name;
+    o["protocol"] = ap.protocol;
+  }
   String out;
   serializeJson(doc, out);
   return out;
@@ -309,16 +315,119 @@ static void handleLogs() {
   server.send(200, "application/json", logsJson(150));
 }
 
+static bool isDigitsLen(const String &s, size_t max_len, size_t exact_len = 0) {
+  if (exact_len > 0) {
+    if (s.length() != exact_len)
+      return false;
+  } else if (s.length() == 0 || s.length() > max_len) {
+    return false;
+  }
+  for (size_t i = 0; i < s.length(); i++) {
+    if (s[i] < '0' || s[i] > '9')
+      return false;
+  }
+  return true;
+}
+
+static void handleGetProfiles() {
+  if (!requireAuth())
+    return;
+  JsonDocument doc;
+  JsonObject root = doc.to<JsonObject>();
+  root["active"] = settings.active_profile;
+  JsonArray arr = root["profiles"].to<JsonArray>();
+  for (const MeterProfile &mp : settings.profiles) {
+    JsonObject p = arr.add<JsonObject>();
+    p["name"] = mp.name;
+    p["protocol"] = mp.protocol;
+    p["address"] = mp.address;
+    p["poll_interval_s"] = mp.poll_interval_s;
+    p["scan_all_channels"] = mp.scan_all_channels;
+    p["freq_offset_hz"] = mp.freq_offset_hz;
+  }
+  String out;
+  serializeJson(doc, out);
+  server.send(200, "application/json", out);
+}
+
+static void handlePostProfiles() {
+  if (!requireAuth())
+    return;
+  if (!server.hasArg("plain")) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"no body\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, server.arg("plain"))) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad json\"}");
+    return;
+  }
+  String action = doc["action"] | "";
+  Settings next = settings;
+
+  if (action == "select") {
+    int idx = doc["index"] | -1;
+    if (idx < 0 || (size_t) idx >= next.profiles.size()) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"index\"}");
+      return;
+    }
+    next.active_profile = (uint8_t) idx;
+  } else if (action == "add") {
+    if (next.profiles.size() >= MAX_PROFILES) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"limit\"}");
+      return;
+    }
+    MeterProfile mp;
+    mp.name = String("Счётчик ") + String((unsigned) (next.profiles.size() + 1));
+    mp.protocol = METER_PROTO_MIRTEK;
+    mp.address = "";
+    mp.poll_interval_s = 300;
+    mp.scan_all_channels = false;
+    next.profiles.push_back(mp);
+    next.active_profile = (uint8_t) (next.profiles.size() - 1);
+  } else if (action == "delete") {
+    int idx = doc["index"] | -1;
+    if (idx < 0 || (size_t) idx >= next.profiles.size() || next.profiles.size() <= 1) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"index\"}");
+      return;
+    }
+    next.profiles.erase(next.profiles.begin() + idx);
+    if (next.active_profile >= next.profiles.size())
+      next.active_profile = (uint8_t) (next.profiles.size() - 1);
+  } else {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"action\"}");
+    return;
+  }
+
+  settings = next;
+  saveSettings(settings);
+  const MeterProfile &ap = settings.profiles[settings.active_profile];
+  poller.applyProfile(ap);
+  logLine("профиль: «%s», %s, интервал %lu с", ap.name.c_str(),
+          ap.protocol == METER_PROTO_MIRTEK ? "Миртек" : (ap.protocol == METER_PROTO_NARTIS_RF433 ? "Нартис RF433" : "Нартис RF433-2"),
+          (unsigned long) ap.poll_interval_s);
+  JsonDocument resp;
+  resp["ok"] = true;
+  resp["active"] = settings.active_profile;
+  String out;
+  serializeJson(resp, out);
+  server.send(200, "application/json", out);
+}
+
 static void handleGetConfig() {
   if (!requireAuth())
     return;
   JsonDocument doc;
   JsonObject o = doc.to<JsonObject>();
+  const MeterProfile &ap = settings.profiles[settings.active_profile];
   o["wifi_ssid"] = settings.wifi_ssid;
   o["wifi_pass_set"] = settings.wifi_pass.length() > 0;
-  o["meter_address"] = settings.meter_address;
-  o["poll_interval_s"] = settings.poll_interval_s;
-  o["scan_all_channels"] = settings.scan_all_channels;
+  o["profile_name"] = ap.name;
+  o["protocol"] = ap.protocol;
+  o["meter_address"] = ap.address;
+  o["poll_interval_s"] = ap.poll_interval_s;
+  o["scan_all_channels"] = ap.scan_all_channels;
+  o["freq_offset_hz"] = ap.freq_offset_hz;
   o["mqtt_host"] = settings.mqtt_host;
   o["mqtt_port"] = settings.mqtt_port;
   o["mqtt_user"] = settings.mqtt_user;
@@ -360,13 +469,25 @@ static void handlePostConfig() {
     next.wifi_pass = doc["wifi_pass"].as<String>();
     wifiChanged = true;
   }
-  if (doc["meter_address"].is<long>()) {
-    long a = doc["meter_address"].as<long>();
-    if (a < 0 || a > 65000) {
-      server.send(400, "application/json", "{\"ok\":false,\"error\":\"meter_address\"}");
+  MeterProfile pf = next.profiles[next.active_profile];
+  if (doc["profile_name"].is<const char *>()) {
+    String n = doc["profile_name"].as<String>();
+    if (n.length() > 0 && n.length() <= 32)
+      pf.name = n;
+  }
+  if (doc["protocol"].is<long>()) {
+    long pr = doc["protocol"].as<long>();
+    if (pr < 0 || pr > 2) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"protocol\"}");
       return;
     }
-    next.meter_address = (uint16_t) a;
+    pf.protocol = (uint8_t) pr;
+  }
+  if (doc["meter_address"].is<const char *>()) {
+    pf.address = doc["meter_address"].as<String>();
+    pf.address.trim();
+  } else if (doc["meter_address"].is<long>()) {
+    pf.address = String(doc["meter_address"].as<long>());
   }
   if (doc["poll_interval_s"].is<long>()) {
     long iv = doc["poll_interval_s"].as<long>();
@@ -374,10 +495,33 @@ static void handlePostConfig() {
       server.send(400, "application/json", "{\"ok\":false,\"error\":\"poll_interval_s\"}");
       return;
     }
-    next.poll_interval_s = (uint32_t) iv;
+    pf.poll_interval_s = (uint32_t) iv;
   }
   if (doc["scan_all_channels"].is<bool>())
-    next.scan_all_channels = doc["scan_all_channels"].as<bool>();
+    pf.scan_all_channels = doc["scan_all_channels"].as<bool>();
+  if (doc["freq_offset_hz"].is<long>()) {
+    long fo = doc["freq_offset_hz"].as<long>();
+    if (fo < -200000 || fo > 200000) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"freq_offset_hz\"}");
+      return;
+    }
+    pf.freq_offset_hz = (int32_t) fo;
+  }
+
+  if (pf.address.length() > 0) {
+    if (pf.protocol == METER_PROTO_MIRTEK) {
+      if (!isDigitsLen(pf.address, 5) || pf.address.toInt() <= 0 || pf.address.toInt() > 65000) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"нужен номер Миртек 1..65000\"}");
+        return;
+      }
+    } else {
+      if (!isDigitsLen(pf.address, 12, 12)) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"нужен 12-значный номер счётчика\"}");
+        return;
+      }
+    }
+  }
+  next.profiles[next.active_profile] = pf;
   if (doc["mqtt_host"].is<const char *>())
     next.mqtt_host = doc["mqtt_host"].as<String>();
   if (doc["mqtt_port"].is<long>()) {
@@ -419,21 +563,19 @@ static void handlePostConfig() {
   bool mqttChanged = next.mqtt_host != settings.mqtt_host || next.mqtt_port != settings.mqtt_port ||
                      next.mqtt_user != settings.mqtt_user || next.mqtt_pass != settings.mqtt_pass ||
                      next.mqtt_prefix != settings.mqtt_prefix || next.mqtt_discovery != settings.mqtt_discovery;
-  bool addrChanged = next.meter_address != settings.meter_address ||
-                     next.poll_interval_s != settings.poll_interval_s;
-  bool scanModeChanged = next.scan_all_channels != settings.scan_all_channels;
+  const MeterProfile &old_pf = settings.profiles[settings.active_profile];
+  bool profileChanged = pf.name != old_pf.name || pf.protocol != old_pf.protocol ||
+                        pf.address != old_pf.address || pf.poll_interval_s != old_pf.poll_interval_s ||
+                        pf.scan_all_channels != old_pf.scan_all_channels ||
+                        pf.freq_offset_hz != old_pf.freq_offset_hz;
 
   settings = next;
   saveSettings(settings);
-  poller.setMeterAddress(settings.meter_address);
-  poller.setPollInterval(settings.poll_interval_s);
-  if (scanModeChanged)
-    poller.setScanAll(settings.scan_all_channels);
-  if (addrChanged && settings.meter_address != 0)
-    poller.requestPoll();
-  logLine("настройки сохранены: адрес %s, интервал %lu с, все каналы %s, MQTT %s",
-          settings.meter_address ? "задан" : "не задан", (unsigned long) settings.poll_interval_s,
-          settings.scan_all_channels ? "да" : "нет", settings.mqtt_host.length() ? "да" : "нет");
+  if (profileChanged)
+    poller.applyProfile(settings.profiles[settings.active_profile]);
+  logLine("настройки сохранены: профиль «%s», счётчик %s, интервал %lu с, все каналы %s, MQTT %s",
+          pf.name.c_str(), pf.address.length() ? "задан" : "не задан", (unsigned long) pf.poll_interval_s,
+          pf.scan_all_channels ? "да" : "нет", settings.mqtt_host.length() ? "да" : "нет");
   if (mqttChanged) {
     mqtt.disconnect();
     mqttDirty = true;
@@ -577,17 +719,17 @@ void setup() {
     startAp();
   }
 
-  if (!poller.begin(settings.scan_all_channels)) {
-    logLine("CC1101 не найден (version=0x%02X)", radio.version());
-  } else {
-    logLine("CC1101 OK, version=0x%02X, канал %u", radio.version(), poller.state().channel);
-  }
-  poller.setMeterAddress(settings.meter_address);
-  poller.setPollInterval(settings.poll_interval_s);
+  const MeterProfile &ap = settings.profiles[settings.active_profile];
+  logLine("профилей: %u, активный: «%s», протокол %u", (unsigned) settings.profiles.size(), ap.name.c_str(),
+          (unsigned) ap.protocol);
+  if (!poller.begin(ap))
+    logLine("не удалось запустить задачу опроса");
 
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/logs", HTTP_GET, handleLogs);
+  server.on("/api/profiles", HTTP_GET, handleGetProfiles);
+  server.on("/api/profiles", HTTP_POST, handlePostProfiles);
   server.on("/api/config", HTTP_GET, handleGetConfig);
   server.on("/api/config", HTTP_POST, handlePostConfig);
   server.on("/api/poll", HTTP_POST, handlePollNow);

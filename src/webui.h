@@ -34,7 +34,9 @@ button:hover{background:#475569}button.primary{background:#0369a1;border-color:#
 button.danger{background:#7f1d1d;border-color:#991b1b}
 form .fgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
 label{display:block;font-size:12px;color:var(--muted);margin-bottom:3px}
-input[type=text],input[type=password],input[type=number]{width:100%;background:#0f172a;border:1px solid #334155;border-radius:7px;color:var(--text);padding:8px 10px}
+input[type=text],input[type=password],input[type=number],select{width:100%;background:#0f172a;border:1px solid #334155;border-radius:7px;color:var(--text);padding:8px 10px}
+.profilebar{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:12px}
+.profilebar>div{flex:1;min-width:220px}
 input[type=file]{color:var(--muted)}.note{font-size:12px;color:var(--muted);margin-top:8px}
 #msg{margin:8px 0;color:#86efac}#msg.err{color:#fca5a5}
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px 6px;border-bottom:1px solid rgba(148,163,184,.12)}
@@ -105,12 +107,26 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px 6px;
   <div class="card">
     <h2>Настройки</h2>
     <form id="cfg" onsubmit="saveCfg(event)">
+      <div class="profilebar">
+        <div><label>Активный счётчик (профиль)</label><select id="profile_sel" onchange="selectProfile()"></select></div>
+        <button type="button" onclick="addProfile()">Добавить счётчик</button>
+        <button type="button" class="danger" onclick="deleteProfile()">Удалить счётчик</button>
+      </div>
       <div class="fgrid">
+        <div><label>Название профиля</label><input type="text" id="profile_name"></div>
+        <div><label>Протокол / счётчик</label>
+          <select id="protocol" onchange="updateProtocolUi()">
+            <option value="0">Миртек (432 МГц)</option>
+            <option value="1">Нартис RF433 (433 МГц, старый)</option>
+            <option value="2">Нартис RF433-2 (443 МГц)</option>
+          </select>
+        </div>
+        <div><label>Номер / серийный счётчика</label><input type="text" id="meter_address" inputmode="numeric" autocomplete="off"></div>
+        <div><label>Сдвиг частоты, Гц (0 — без поправки)</label><input type="number" id="freq_offset_hz" step="1"></div>
+        <div><label>Интервал опроса, с</label><input type="number" id="poll_interval_s" min="30"></div>
+        <div><label><input type="checkbox" id="scan_all_channels" onchange="toggleScanMode()"> Сканировать все каналы 0–255 (только Миртек; применяется сразу)</label></div>
         <div><label>Wi-Fi SSID</label><input type="text" id="wifi_ssid"></div>
         <div><label>Wi-Fi пароль (пусто — не менять)</label><input type="password" id="wifi_pass" autocomplete="new-password"></div>
-        <div><label>Адрес счётчика (номер)</label><input type="number" id="meter_address" min="1" max="65000"></div>
-        <div><label>Интервал опроса, с</label><input type="number" id="poll_interval_s" min="30"></div>
-        <div><label><input type="checkbox" id="scan_all_channels" onchange="toggleScanMode()"> Сканировать все каналы 0–255 (временно, вместо сетки; применяется сразу)</label></div>
         <div><label>MQTT хост</label><input type="text" id="mqtt_host"></div>
         <div><label>MQTT порт</label><input type="number" id="mqtt_port" min="1" max="65535"></div>
         <div><label>MQTT пользователь</label><input type="text" id="mqtt_user"></div>
@@ -144,6 +160,9 @@ function fmtNum(v, d) {
   p[0] = p[0].replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0');
   return p.join('.');
 }
+let profiles = [], activeProfile = 0;
+const PROTO_NAMES = ['Миртек', 'Нартис RF433', 'Нартис RF433-2'];
+function protoName(p) { return PROTO_NAMES[Number(p)] || 'Миртек'; }
 async function refresh() {
   try {
     const r = await fetch('/api/status', {cache:'no-store'});
@@ -152,7 +171,7 @@ async function refresh() {
     const conn = $('conn');
     conn.textContent = s.scanning ? 'ПОИСК КАНАЛА' : (s.online ? 'НА СВЯЗИ' : 'НЕТ СВЯЗИ');
     conn.className = 'pill ' + (s.scanning ? 'scan' : (s.online ? 'ok' : 'err'));
-    $('chan').textContent = 'канал ' + (s.channel ?? '—');
+    $('chan').textContent = s.channel ? ('канал ' + s.channel) : (protoName(s.protocol || 0) + ' / RF');
     $('err').textContent = s.error || '—';
     $('rssi').textContent = (s.rssi !== undefined) ? ('RSSI ' + s.rssi + ' dBm') : 'RSSI —';
     document.querySelectorAll('[data-f]').forEach(el => {
@@ -177,15 +196,75 @@ async function loadCfg() {
   try {
     const r = await fetch('/api/config', {cache:'no-store'});
     const c = await r.json();
-    ['wifi_ssid','meter_address','poll_interval_s','mqtt_host','mqtt_port','mqtt_user','mqtt_prefix','hostname','web_user'].forEach(k => {
+    ['wifi_ssid','mqtt_host','mqtt_port','mqtt_user','mqtt_prefix','hostname','web_user'].forEach(k => {
       if ($(k) && c[k] !== undefined) $(k).value = c[k];
     });
     $('mqtt_discovery').checked = !!c.mqtt_discovery;
-    $('scan_all_channels').checked = !!c.scan_all_channels;
     $('wifi_pass').placeholder = c.wifi_pass_set ? 'задан (пусто — не менять)' : 'не задан';
     $('mqtt_pass').placeholder = c.mqtt_pass_set ? 'задан (пусто — не менять)' : 'не задан';
     $('web_pass').placeholder = c.web_pass_set ? 'задан (пусто — не менять)' : 'не задан';
   } catch (e) {}
+}
+async function loadProfiles() {
+  try {
+    const r = await fetch('/api/profiles', {cache:'no-store'});
+    const j = await r.json();
+    profiles = j.profiles || [];
+    activeProfile = j.active || 0;
+    const sel = $('profile_sel');
+    sel.innerHTML = '';
+    profiles.forEach((p, i) => {
+      const o = document.createElement('option');
+      o.value = i;
+      o.textContent = (i === activeProfile ? '● ' : '') + (p.name || ('Счётчик ' + (i + 1))) + ' — ' + protoName(p.protocol);
+      if (i === activeProfile) o.selected = true;
+      sel.appendChild(o);
+    });
+    applyProfileToForm(profiles[activeProfile]);
+  } catch (e) {}
+}
+function applyProfileToForm(p) {
+  if (!p) return;
+  $('profile_name').value = p.name || '';
+  $('protocol').value = String(p.protocol || 0);
+  $('meter_address').value = p.address || '';
+  $('freq_offset_hz').value = p.freq_offset_hz || 0;
+  $('poll_interval_s').value = p.poll_interval_s || 300;
+  $('scan_all_channels').checked = !!p.scan_all_channels;
+  updateProtocolUi();
+}
+function updateProtocolUi() {
+  const p = Number($('protocol').value);
+  $('scan_all_channels').disabled = p !== 0;
+  $('meter_address').placeholder = p === 0 ? 'номер счётчика Миртек' : '12 цифр с шильдика';
+}
+async function selectProfile() {
+  const idx = Number($('profile_sel').value);
+  try {
+    await fetch('/api/profiles', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'select', index: idx})});
+    await loadProfiles();
+    showMsg('Активный счётчик: ' + (profiles[activeProfile]?.name || ''));
+    setTimeout(refresh, 300);
+  } catch (e) { showMsg('Нет связи с ESP', true); }
+}
+async function addProfile() {
+  try {
+    const r = await fetch('/api/profiles', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'add'})});
+    const j = await r.json();
+    if (!j.ok) { showMsg('Ошибка: ' + (j.error || 'сервер'), true); return; }
+    await loadProfiles();
+    showMsg('Добавлен профиль — заполните поля и нажмите «Сохранить».');
+  } catch (e) { showMsg('Нет связи с ESP', true); }
+}
+async function deleteProfile() {
+  if (profiles.length <= 1) { showMsg('Нельзя удалить единственный профиль', true); return; }
+  if (!confirm('Удалить профиль «' + (profiles[activeProfile]?.name || '') + '»?')) return;
+  try {
+    await fetch('/api/profiles', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'delete', index: activeProfile})});
+    await loadProfiles();
+    showMsg('Профиль удалён.');
+    setTimeout(refresh, 300);
+  } catch (e) { showMsg('Нет связи с ESP', true); }
 }
 async function refreshLogs() {
   try {
@@ -215,6 +294,7 @@ async function scanNow() {
   setTimeout(refresh, 300);
 }
 async function toggleScanMode() {
+  if ($('scan_all_channels').disabled) return;
   const all = $('scan_all_channels').checked;
   try {
     const r = await fetch('/api/config', {
@@ -231,9 +311,12 @@ async function toggleScanMode() {
 async function saveCfg(ev) {
   ev.preventDefault();
   const body = {
-    wifi_ssid: $('wifi_ssid').value,
-    meter_address: Number($('meter_address').value) || 0,
+    profile_name: $('profile_name').value,
+    protocol: Number($('protocol').value) || 0,
+    meter_address: $('meter_address').value.trim(),
+    freq_offset_hz: Number($('freq_offset_hz').value) || 0,
     poll_interval_s: Number($('poll_interval_s').value) || 300,
+    wifi_ssid: $('wifi_ssid').value,
     mqtt_host: $('mqtt_host').value,
     mqtt_port: Number($('mqtt_port').value) || 1883,
     mqtt_user: $('mqtt_user').value,
@@ -254,7 +337,7 @@ async function saveCfg(ev) {
     if (j.auth_changed) m += ' Логин/пароль WebUI изменены — войдите заново.';
     showMsg(m);
     $('wifi_pass').value = ''; $('mqtt_pass').value = ''; $('web_pass').value = '';
-    loadCfg();
+    loadCfg(); loadProfiles();
   } else showMsg('Ошибка: ' + (j.error || 'сервер'), true);
 }
 async function reboot() {
@@ -279,7 +362,7 @@ async function uploadFw() {
     $('otamsg').textContent = t || (r.ok ? 'OK, устройство перезагружается' : 'Ошибка');
   } catch (e) { $('otamsg').textContent = 'Загрузка прошла, устройство перезагружается'; }
 }
-loadCfg(); refresh(); refreshLogs(); setInterval(refresh, 1500); setInterval(refreshLogs, 1000);
+loadProfiles(); loadCfg(); refresh(); refreshLogs(); setInterval(refresh, 1500); setInterval(refreshLogs, 1000);
 </script>
 </body>
 </html>
